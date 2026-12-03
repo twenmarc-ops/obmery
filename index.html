@@ -8417,13 +8417,9 @@ window.addEventListener("popstate", ()=>{
   сторожСтоит=false;                     // сторожа только что съели
   if(закрытьВерхнее()){ сторожить(); return; }
   if(!П.сырой) return;                   // работать не с чем — отпускаем
-  if(Date.now()-собралсяВыйти<3000){
-    history.back();                      // второе «назад» подряд — выпускаем
-    return;
-  }
-  собралсяВыйти=Date.now();
+  // Со страницы не выпускаем: без интернета вернуться будет некуда
   сторожить();
-  сказать("Повторное нажатие «Назад» закроет приложение");
+  сказать("Подложка открыта. Свайп её не закрывает");
 });
 
 /* Браузер на телефоне закрывают случайно — задевают вкладку, жмут
@@ -9322,7 +9318,17 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
   const ЖУРНАЛ = new Map();            // корень → самый свежий черновик из базы
 
   let _б = null;
-  function б(){
+  // iPhone обрывает соединение с базой при сворачивании: проверяем и открываем заново
+  async function б(){
+    for (let раз = 0; раз < 2; раз++) {
+      const п = открытьБазу();
+      const d = await п;
+      if (d) try { d.transaction(ЧЕРН, "readonly"); return d; } catch (e) {}
+      if (_б === п) _б = null;
+    }
+    return null;
+  }
+  function открытьБазу(){
     if (_б) return _б;
     _б = new Promise(ok => {
       let з;
@@ -9376,13 +9382,13 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
     return new Promise(ok => {
       let т;
       try { т = транзакция(d, [ЧЕРН, ИСТ], "readwrite"); } catch (e) { return ok(false); }
-      т.objectStore(ЧЕРН).put(ч, к);
       const n = (ч.м || []).length, пр = последняя.get(к);
-      if (!пр || n !== пр.n || ч.когда - пр.t > 180000) {
-        т.objectStore(ИСТ).put(ч, к + "|" + ч.когда);
-        последняя.set(к, {n, t: ч.когда});
-      }
-      т.oncomplete = () => ok(true);
+      const вИст = !пр || n !== пр.n || ч.когда - пр.t > 180000;
+      try {
+        т.objectStore(ЧЕРН).put(ч, к);
+        if (вИст) т.objectStore(ИСТ).put(ч, к + "|" + ч.когда);
+      } catch (e) { return ok(false); }
+      т.oncomplete = () => { if (вИст) последняя.set(к, {n, t: ч.когда}); ok(true); };
       т.onerror = т.onabort = () => ok(false);
     });
   }
@@ -9398,7 +9404,13 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
     const все = [...ждут.values()];
     ждут.clear();
     for (const ч of все)
-      записать(ч).then(ok => ok ? тревогаСнята("журнал") : тревогаПамяти("журнал"));
+      записать(ч).then(ok => { if (ok) return true; _б = null; return записать(ч); }).then(ok => {
+        if (ok) return тревогаСнята("журнал");
+        тревогаПамяти("журнал");
+        const к = корень(ч.имя);          // не вышло — вернуть в очередь, если нет новее
+        if (!ждут.has(к)) ждут.set(к, ч);
+        if (!таймер) таймер = setTimeout(сбросить, 10000);
+      });
   }
   // Набранное в открытой шторке, но ещё не «Применить»: на случай, если
   // телефон закроет браузер прямо посреди маркера
@@ -9532,6 +9544,86 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
   };
 })();
 </script>
+<script id="guard">
+/* ================================================ Защита от свайпа и обрыва базы
+   1. Свайп от края экрана — это «назад» браузера. Приложение ставило в
+      историю запись-сторожа, но не по касанию, а такие записи браузер вправе
+      пропустить. Теперь записи ставятся по касанию и с запасом.
+   2. После сворачивания iPhone может оборвать связь страницы с IndexedDB.
+      Старое соединение оставалось в памяти, и новые фото молча не
+      записывались. Теперь соединение открывается заново, а незаписанное
+      ждёт в очереди и досылается.
+*/
+(function(){
+  "use strict";
+  /* ---------- свайп */
+  const ЗАПАС = 4;
+  let глубина = 0;
+  function вооружить(){
+    if (!П.сырой) return;
+    try { while (глубина < ЗАПАС) { window.history.pushState({вор: "сторож"}, ""); глубина++; } } catch (e) {}
+  }
+  for (const что of ["touchend", "click"]) document.addEventListener(что, вооружить, true);
+  window.addEventListener("popstate", () => { глубина = Math.max(0, глубина - 1); });
+  // касание у самого края плана: не отдаём его браузеру под «назад/вперёд»
+  холст.addEventListener("touchstart", e => {
+    const x = e.touches[0] ? e.touches[0].clientX : 100;
+    if (e.touches.length === 1 && e.cancelable && (x < 28 || x > window.innerWidth - 28)) e.preventDefault();
+  }, {passive: false});
+
+  /* ---------- база: живое соединение */
+  function живая(d){ try { d.transaction(БД_ХРАН, "readonly"); return true; } catch (e) { return false; } }
+  const исхБД = бд;
+  бд = async function(){
+    for (let раз = 0; раз < 2; раз++) {
+      const п = исхБД();
+      const d = await п;
+      if (d && живая(d)) return d;
+      if (_бд === п) _бд = null;          // следующий вызов откроет базу заново
+    }
+    return null;
+  };
+
+  /* ---------- фото: пишем, пока не запишется */
+  const очередь = new Map();              // id → снимок, ещё не на диске
+  let идёт = false, сказано = 0;
+  async function записать(id, зап){
+    const d = await бд();
+    if (!d) return false;
+    return new Promise(ok => {
+      try {
+        const т = d.transaction(БД_ХРАН, "readwrite");
+        т.objectStore(БД_ХРАН).put(зап, id);
+        т.oncomplete = () => ok(true);
+        т.onerror = т.onabort = () => ok(false);
+      } catch (e) { ok(false); }
+    });
+  }
+  async function дослать(){
+    if (идёт) return;
+    идёт = true;
+    try {
+      while (очередь.size) {
+        const [id, зап] = очередь.entries().next().value;
+        let ok = await записать(id, зап);
+        if (!ok) { _бд = null; ok = await записать(id, зап); }
+        if (!ok) break;
+        if (очередь.get(id) === зап) очередь.delete(id);
+      }
+    } finally { идёт = false; }
+    if (!очередь.size) { тревогаСнята("фото"); return; }
+    тревогаПамяти("фото");
+    if (Date.now() - сказано > 300000) {  // обычная подсказка, сама исчезает
+      сказано = Date.now();
+      сказать("Фото не записались: " + очередь.size + ". Сделайте «Экспортировать замеры», не закрывая страницу");
+    }
+  }
+  положитьВБД = function(id, зап){ очередь.set(id, зап); return дослать(); };
+  setInterval(() => { if (очередь.size) дослать(); }, 10000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && очередь.size) дослать(); });
+  window.фотоВОчереди = () => очередь.size;
+})();
+</script>
 <script id="recovery">
 /* ================================================ Восстановить потерянное
    Пункт меню: показывает, что ещё лежит в памяти телефона, и возвращает это
@@ -9620,7 +9712,15 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
   async function удалитьИсходники(){
     try {
       const d = await бд();
-      await new Promise(ok => { const т = d.transaction(БД_ИСХ, "readwrite"); т.objectStore(БД_ИСХ).clear(); т.oncomplete = т.onerror = т.onabort = ok; });
+      // удаляем только те, чья сжатая копия точно лежит на диске: у остальных
+      // исходник может быть единственным, что осталось от снимка
+      await new Promise(ok => {
+        const т = d.transaction([БД_ИСХ, БД_ХРАН], "readwrite");
+        const исх = т.objectStore(БД_ИСХ), фото = т.objectStore(БД_ХРАН);
+        const к = исх.getAllKeys();
+        к.onsuccess = () => { for (const id of к.result) { const q = фото.getKey(id); q.onsuccess = () => { if (q.result !== undefined) исх.delete(id); }; } };
+        т.oncomplete = т.onerror = т.onabort = ok;
+      });
     } catch (e) {}
   }
 
@@ -9726,8 +9826,8 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
       const б = document.createElement("div"); б.className = "копия";
       const т = document.createElement("div");
       const и = document.createElement("b");
-      и.textContent = сбои.length ? "⚠ Память телефона переполнена" : "Можно освободить место";
-      т.append(и, document.createTextNode((сбои.length ? "Новые фото и копии работы могут не сохраняться. " : "") +
+      и.textContent = сбои.length ? "⚠ Не записалось: " + сбои.join(", ") : "Можно освободить место";
+      т.append(и, document.createTextNode((сбои.length ? "Сделайте «Экспортировать замеры», не закрывая страницу. " : "") +
         (исх.n ? "Лишние полноразмерные копии фото с камеры: " + исх.n + " шт., ~" + исх.мб + " МБ. Фото на плане останутся." : "Сделайте «Экспортировать замеры».")));
       б.append(т);
       if (исх.n) {
@@ -9735,7 +9835,7 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
         к.onclick = async () => {
           if (!confirm("Удалить " + исх.n + " полноразмерных копий фото с камеры (~" + исх.мб + " МБ)?\n\nСами фото на плане останутся. Вернуть копии будет нельзя.")) return;
           await удалитьИсходники();
-          if (window.сбоиПамяти) window.сбоиПамяти.clear();
+          
           сказать("Место освобождено");
           открыть();
         };
