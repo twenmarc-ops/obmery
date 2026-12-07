@@ -10303,7 +10303,7 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
   const ЗНАЧОК = '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<path d="M10 3v18M14 3v18M6 3h12M6 21h12"/><path d="M4 8v8M3 9l1-1 1 1M3 15l1 1 1-1"/></svg>';
 
-  // кнопка на панели — после «Ниша»
+  // кнопка на панели — между «Высота» и «Обзор»
   const ряд = document.getElementById("рядМерить");
   if (ряд && !ряд.querySelector('[data-код="' + T + '"]')) {
     const b = document.createElement("button");
@@ -10311,8 +10311,8 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
     b.dataset.код = T;
     b.title = "Штроба"; b.setAttribute("aria-label", "Штроба"); b.setAttribute("aria-pressed", "false");
     b.onclick = () => выбратьИнструмент(T);
-    const ниша = ряд.querySelector('[data-код="' + T_NICHE + '"]');
-    if (ниша) ниша.after(b); else ряд.appendChild(b);
+    const высота = ряд.querySelector('[data-код="' + T_H_ROOM + '"]');
+    if (высота) высота.after(b); else ряд.appendChild(b);
   }
 
   // новая штроба сразу открыта: записать заметку и мерить
