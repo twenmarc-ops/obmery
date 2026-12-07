@@ -9544,6 +9544,222 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
   };
 })();
 </script>
+<script id="photolen">
+/* ================================================ Длина на фото
+   Инструмент «Длина» в редакторе снимка: провели отрезок пальцем — снизу
+   строка с числом; выстрел дальномера (или ввод руками) → «Применить» —
+   на снимке отрезок с подписью «1250 мм». В расчёт масштаба не идёт:
+   это просто измеренная длина, как размер на плане.
+
+   Хранение: пометка {t:"длина", c, w, s, p:[[x,y],[x,y]], мм, ист, id}.
+   В файл и черновик к ней дописываются ещё обычная линия и подпись с тем
+   же числом (у обоих вл = id длины). Их понимает любая версия программы,
+   поэтому длина на снимке видна, где бы и чем бы его ни открыли. Эта
+   версия при чтении их убирает и рисует саму длину.
+*/
+(function(){
+  "use strict";
+  let режим = false;                     // выбран инструмент «Длина»
+  const кн = document.createElement("button");
+  кн.id = "кДлинаФото";
+  кн.innerHTML = '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M3 7v10M21 7v10M3 12h18M6 9.5 3.5 12 6 14.5M18 9.5l2.5 2.5-2.5 2.5"/></svg><span>Длина</span>';
+  кн.title = "Отрезок с длиной от дальномера или вручную";
+  кн.setAttribute("aria-label", кн.title);
+  const полоса = document.querySelector(".фотоИнструменты");
+  // порядок: Длина, Пометки, Замер, потом остальное
+  for (const id of ["кДлинаФото", "кПеро", "кЗамер", "кРукаФото", "кТекст", "кЭталон"]) {
+    const b = id === "кДлинаФото" ? кн : document.getElementById(id);
+    if (b && полоса) полоса.appendChild(b);
+  }
+
+  // кнопка «Удалить» в строке числа — для правки готовой длины
+  const кУбрать = document.createElement("button");
+  кУбрать.className = "красная"; кУбрать.textContent = "Удалить"; кУбрать.hidden = true;
+  const ок = document.getElementById("кМасштабОК");
+  if (ок) ок.before(кУбрать);
+
+  function текстДлины(a){ return Math.round(a.мм) + " мм"; }
+
+  /* ---------- выбор инструмента: внутри это «масштаб» (тот же отрезок,
+     та же строка ввода и дальномер), но с другим концом */
+  const исхВыбрать = выбратьФотоИнстр;
+  выбратьФотоИнстр = function(и){
+    режим = и === "длина";
+    исхВыбрать.call(this, режим ? "масштаб" : и);
+    кн.classList.toggle("вкл", режим);
+    кн.setAttribute("aria-pressed", String(режим));
+    if (режим) { $("кЭталон").classList.remove("вкл"); $("кЭталон").setAttribute("aria-pressed", "false"); }
+    кУбрать.hidden = true;
+  };
+  // листают снимки — инструмент остаётся «Длиной»
+  const исхОткрыть = открытьФото;
+  открытьФото = function(m, f, листаем){
+    const был = режим;
+    const r = исхОткрыть.apply(this, arguments);
+    if (был && листаем) выбратьФотоИнстр("длина");
+    return r;
+  };
+  // выстрел дальномера в длину — сразу на фото, без «Применить»
+  const исхВСнимок = замерВСнимок;
+  замерВСнимок = function(мм){
+    const наш = режим && фотоЛиния && фотоЛиния.t === "длина" && приёмФото && приёмФото.к === "отрезок";
+    исхВСнимок.apply(this, arguments);
+    if (наш) применить();
+  };
+  кн.onclick = () => {
+    выбратьФотоИнстр("длина");
+    рисоватьФото();
+    сказать("Проведите отрезок пальцем, потом щёлкните дальномером или введите длину");
+  };
+
+  const исхПоказать = показатьВводМасштаба;
+  показатьВводМасштаба = function(){
+    исхПоказать.apply(this, arguments);
+    if (!режим) return;
+    if (фотоЛиния && фотоЛиния.t === "масштаб") {   // как тянули — так и рисуем, но длиной
+      фотоЛиния.t = "длина"; фотоЛиния.c = фотоЦвет;
+    }
+    $("масштабПредупреждение").textContent = "Длина ляжет на фото подписью. В расчёт масштаба она не идёт.";
+    $("масштабПодсказка").textContent = "Длина отрезка";
+    рисоватьФото();
+  };
+
+  function применить(){
+    if (!(режим && фотоЛиния && фотоЛиния.t === "длина")) return подтвердитьМасштаб();
+    const v = parseFloat(String($("масштабВвод").value || "").replace(",", "."));
+    if (!(v > 0)) { сказать("Щёлкните дальномером или нажмите «Вручную» и введите длину"); return; }
+    масштабЕдПоследняя = $("масштабЕд").value;
+    const л = фотоЛиния;
+    л.мм = v * (+масштабЕдПоследняя || 1);
+    if (!л.ист) л.ист = "руками";
+    if (!л.id) л.id = случайныйId();
+    if (фотоЗапись) {
+      запомнитьПометки();
+      const i = axisEditRef ? фотоЗапись.ann.indexOf(axisEditRef) : -1;
+      if (i >= 0) фотоЗапись.ann[i] = л; else фотоЗапись.ann.push(л);
+    }
+    фотоЛиния = null; axisEditRef = null;
+    скрытьВводМасштаба(); axisLockInput(); кУбрать.hidden = true;
+    рисоватьФото();
+    сказать("Длина " + текстДлины(л) + " на фото. Можно провести следующую");
+  }
+  $("кМасштабОК").onclick = применить;
+  $("масштабВвод").onkeydown = e => { if (e.key === "Enter") применить(); };
+  кУбрать.onclick = () => {
+    if (фотоЗапись && axisEditRef) {
+      запомнитьПометки();
+      фотоЗапись.ann = фотоЗапись.ann.filter(a => a !== axisEditRef);
+    }
+    фотоЛиния = null; axisEditRef = null;
+    скрытьВводМасштаба(); кУбрать.hidden = true;
+    рисоватьФото();
+  };
+
+  /* ---------- нажали по готовой длине — правим её, а не ведём новую */
+  function длинаУКасания(x, y){
+    const список = (фотоЗапись && фотоЗапись.ann) || [];
+    const порог = 26 / фотоВид.s;
+    let лучш = null, ближе = Infinity;
+    for (const a of список) {
+      if (!a || a.t !== "длина") continue;
+      const [p, q] = a.p, кегль = a.s || 40;
+      const гор = Math.abs(q[0] - p[0]) >= Math.abs(q[1] - p[1]);
+      const mx = (p[0] + q[0]) / 2 + (гор ? 0 : кегль * 3), my = (p[1] + q[1]) / 2 - (гор ? кегль * 1.5 : 0);
+      const d = Math.min(доОтрезка(x, y, p[0], p[1], q[0], q[1]),
+                         Math.abs(x - mx) < кегль * 3 && Math.abs(y - my) < кегль ? 0 : Infinity);
+      if (d < порог && d < ближе) { ближе = d; лучш = a; }
+    }
+    return лучш;
+  }
+  const редактор = document.getElementById("фоторедактор");
+  let свойПалец = null;                  // касание правки: до холста не пускаем
+  for (const что of ["pointermove", "pointerup", "pointercancel"])
+    редактор.addEventListener(что, e => {
+      if (e.pointerId !== свойПалец) return;
+      e.stopPropagation();
+      if (что !== "pointermove") свойПалец = null;
+    }, true);
+  редактор.addEventListener("pointerdown", e => {
+    if (!режим || !фотоЗапись || e.target !== холстФото || фотоПальцы.size) return;
+    const [x, y] = вСнимок(e);
+    const a = длинаУКасания(x, y);
+    if (!a) return;
+    e.stopPropagation(); e.preventDefault();
+    свойПалец = e.pointerId;
+    axisEditRef = a;
+    фотоЛиния = JSON.parse(JSON.stringify(a));
+    показатьВводМасштаба();
+    фотоЛиния.ист = a.ист || "";
+    $("масштабВвод").value = String(Math.round(a.мм)); $("масштабЕд").value = "1";
+    axisUpdateInputStatus();
+    кУбрать.hidden = false;
+    рисоватьФото();
+  }, true);
+
+  /* ---------- рисование */
+  const исхПометки = пометки;
+  пометки = function(к, список, опц){
+    const все = список || [];
+    const длины = все.filter(a => a && a.t === "длина");
+    исхПометки.call(this, к, длины.length ? все.filter(a => !(a && a.t === "длина")) : все, опц);
+    for (const a of длины) {
+      if (!a.p || a.p.length !== 2) continue;
+      рисоватьЛиниюФото(к, a, null, false);
+      // засечки на концах — как у размера на чертеже
+      const [[x1, y1], [x2, y2]] = a.p, у = Math.atan2(y2 - y1, x2 - x1), з = (a.w || 6) * 2.2;
+      к.save(); к.strokeStyle = a.c || "#e53935"; к.lineWidth = a.w || 6; к.lineCap = "round";
+      for (const [x, y] of a.p) { к.beginPath(); к.moveTo(x + Math.sin(у) * з, y - Math.cos(у) * з); к.lineTo(x - Math.sin(у) * з, y + Math.cos(у) * з); к.stroke(); }
+      к.restore();
+      if ((+a.мм) > 0) {
+        // подпись над горизонтальной линией, у вертикальной — сбоку, чтобы не закрывать её
+        const кегль = a.s || 40, т = текстДлины(a);
+        const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+        к.save(); к.font = "bold " + кегль + "px system-ui, sans-serif";
+        const ш = к.measureText(т).width; к.restore();
+        if (Math.abs(x2 - x1) >= Math.abs(y2 - y1)) плашкаФото(к, т, mx, my - кегль * 1.5, кегль, "#101720e8");
+        else плашкаФото(к, т, mx + ш / 2 + кегль * 0.9, my, кегль, "#101720e8");
+      }
+    }
+  };
+
+  /* ---------- чтение: длины берём сами, их дубли для старых версий убираем */
+  function длинаИз(a){
+    if (!a || a.t !== "длина" || !Array.isArray(a.p) || a.p.length !== 2 || !((+a.мм) > 0)) return null;
+    return {t: "длина", id: String(a.id || случайныйId()), c: String(a.c || "#e53935"),
+            w: +a.w || 6, s: +a.s || 40, p: a.p.map(q => [+q[0] || 0, +q[1] || 0]),
+            мм: +a.мм, ист: String(a.ист || "")};
+  }
+  const исхИз = фотоИз;
+  фотоИз = function(d){
+    if (!d || !Array.isArray(d.ann) || !d.ann.some(a => a && a.t === "длина")) return исхИз.apply(this, arguments);
+    const длины = d.ann.map(длинаИз).filter(Boolean);
+    const свои = new Set(длины.map(a => a.id));
+    const ann = d.ann.filter(a => a && a.t !== "длина" && !(a.вл && свои.has(String(a.вл))));
+    const f = исхИз.call(this, Object.assign({}, d, {ann}));
+    f.ann.push(...длины);
+    return f;
+  };
+
+  /* ---------- запись: к каждой длине — линия и подпись для любой версии */
+  const исхВ = фотоВ;
+  фотоВ = function(f, сДанными){
+    const d = исхВ.apply(this, arguments);
+    const длины = (f && f.ann || []).filter(a => a && a.t === "длина" && (+a.мм) > 0);
+    if (!длины.length || !d.ann) return d;
+    for (const a of длины) {
+      if (!a.id) a.id = случайныйId();
+      const [[x1, y1], [x2, y2]] = a.p, s = a.s || 40;
+      d.ann.push({t: "перо", c: a.c, w: a.w, p: [[x1, y1], [x2, y2]], вл: a.id});
+      const гор = Math.abs(x2 - x1) >= Math.abs(y2 - y1);
+      d.ann.push({t: "текст", c: a.c, s, v: текстДлины(a), вл: a.id,
+                  x: гор ? (x1 + x2) / 2 - s * 1.6 : (x1 + x2) / 2 + s * 0.6,
+                  y: гор ? (y1 + y2) / 2 - s * 2.1 : (y1 + y2) / 2 - s * 0.6});
+    }
+    return d;
+  };
+})();
+</script>
 <script id="guard">
 /* ================================================ Защита от свайпа и обрыва базы
    1. Свайп от края экрана — это «назад» браузера. Приложение ставило в
@@ -10064,6 +10280,47 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
     const m = П.маркеры[П.маркеры.length - 1];
     if (m && m.type === T_DIM) открытьШторку(m);
     return r;
+  };
+})();
+</script>
+<script id="shtroba">
+/* ================================================ Штроба
+   Маркер на плане: заметка текстом, длина, ширина и глубина.
+   Замеры — как у остальных маркеров: выстрел дальномера в выбранное
+   поле, потом курсор к следующему пустому. Новая штроба сразу открыта.
+*/
+(function(){
+  "use strict";
+  const T = "Штроба";
+  window.T_SHTROBA = T;
+  ATTRS[T] = ["Текст", "Длина штробы", "Ширина штробы", "Глубина штробы"];
+  ЦВЕТА[T] = "#d81b60";
+  КОРОТКО[T] = "ШТ";
+  // канавка в стене со стрелкой длины
+  КОНТУРЫ_МАРКЕРОВ[T] = "M-2 -7V7 M2 -7V7 M-6 -7H6 M-6 7H6 M-5 -3L-5 3 M-6 -2L-5 -3L-4 -2 M-6 2L-5 3L-4 2";
+  if (!СО_СНИМКАМИ.includes(T)) СО_СНИМКАМИ.push(T);
+
+  const ЗНАЧОК = '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M10 3v18M14 3v18M6 3h12M6 21h12"/><path d="M4 8v8M3 9l1-1 1 1M3 15l1 1 1-1"/></svg>';
+
+  // кнопка на панели — после «Ниша»
+  const ряд = document.getElementById("рядМерить");
+  if (ряд && !ряд.querySelector('[data-код="' + T + '"]')) {
+    const b = document.createElement("button");
+    b.innerHTML = ЗНАЧОК + '<span class="имя">Штроба</span>';
+    b.dataset.код = T;
+    b.title = "Штроба"; b.setAttribute("aria-label", "Штроба"); b.setAttribute("aria-pressed", "false");
+    b.onclick = () => выбратьИнструмент(T);
+    const ниша = ряд.querySelector('[data-код="' + T_NICHE + '"]');
+    if (ниша) ниша.after(b); else ряд.appendChild(b);
+  }
+
+  // новая штроба сразу открыта: записать заметку и мерить
+  const исхТочка = поставитьТочку;
+  поставитьТочку = function(тип, x, y, молча){
+    const m = исхТочка.apply(this, arguments);
+    if (тип === T && m && !молча) открытьШторку(m);
+    return m;
   };
 })();
 </script>
