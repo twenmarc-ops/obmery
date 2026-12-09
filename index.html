@@ -8938,7 +8938,7 @@ axisInit();
   }
 
   const СЛОИ = [["OBMER_PODLOZHKA",7],["OBMER_RAZMERY",5],["OBMER_MARKERY",30],
-                ["OBMER_POMESHCHENIYA",4],["OBMER_ESKIZ",8]];
+                ["OBMER_POMESHCHENIYA",4],["OBMER_ESKIZ",8],["OBMER_KABEL",30]];
   const ЦВЕТ_ЭСКИЗА = {"стена":7,"перегородка":8,"окно":4,"дверь":30,"линия":1};
 
   function значение(v){ return v === null || v === undefined ? "" : String(v).trim(); }
@@ -9123,7 +9123,22 @@ axisInit();
       const готов = измерен(m);
       const цвет = готов ? 3 : 1;   // зелёный / красный
       if (m.type === T_DIM) {
-        const a = т(m.x1, m.y1), b = т(m.x2, m.y2);
+        let a = т(m.x1, m.y1), b = т(m.x2, m.y2);
+        if (m.vor && m.vor.вид === "кабель") {
+          // кабель — своим слоем, размер — рядом, со сдвигом вверх (или влево)
+          // цвет кабеля — номером AutoCAD; заметка — с другой стороны кабеля
+          const свой = (window.ЦВЕТА_КАБЕЛЯ || []).find(c => c[0] === m.vor.цвет);
+          const аци = свой ? свой[1] : 30;
+          d.линия("OBMER_KABEL", аци, a, b);
+          const Lк = Math.hypot(b[0]-a[0], b[1]-a[1]) || 1;
+          let px = -(b[1]-a[1]) / Lк, py = (b[0]-a[0]) / Lк;
+          if (py < -0.01 || (Math.abs(py) <= 0.01 && px > 0)) { px = -px; py = -py; }
+          const заметка = значение(m.attributes["Текст"]);
+          if (заметка) d.текст("OBMER_KABEL", аци, [(a[0]+b[0])/2 - px*h*1.4, (a[1]+b[1])/2 - py*h*1.4], h*0.8, заметка, уголТекста(a, b), true);
+          const сдвиг = h * 2.5, за = h * 0.6;
+          for (const p of [a, b]) d.линия("OBMER_RAZMERY", цвет, [p[0]+px*h*0.3, p[1]+py*h*0.3], [p[0]+px*(сдвиг+за), p[1]+py*(сдвиг+за)]);
+          a = [a[0]+px*сдвиг, a[1]+py*сдвиг]; b = [b[0]+px*сдвиг, b[1]+py*сдвиг];
+        }
         d.линия("OBMER_RAZMERY", цвет, a, b);
         // засечки
         const L = Math.hypot(b[0]-a[0], b[1]-a[1]) || 1;
@@ -10195,6 +10210,225 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
   setInterval(проверить, 30000);
   document.addEventListener("visibilitychange", проверить);
   window.напоминаниеКопии = {проверить, показать: () => { п.hidden = false; }};
+})();
+</script>
+<script id="cable">
+/* ================================================ Кабель
+   Инструмент «Кабель»: два касания — начало и конец. На плане рисуется
+   сам кабель (оранжевая линия), а рядом, со сдвигом, размер по-чертёжному:
+   выносные линии, размерная линия с засечками под 45° и число.
+
+   Внутри это обычный линейный размер (T_DIM) с отметкой vor.вид="кабель":
+   те же поле «Длина», дальномер, «Σ сумма двух замеров», файл и DXF.
+   Отметка лежит в vor, а не в полях: «Очистить замеры» её не сотрёт, а
+   версия программы, не знающая кабеля, покажет его обычным размером.
+*/
+(function(){
+  "use strict";
+  const КОД = "Кабель";
+  const ЦВЕТ_КАБЕЛЯ = "#e8772e";
+  // цвета кабеля: на плане и в DXF (номер цвета AutoCAD)
+  const ЦВЕТА_КАБЕЛЯ = [["#e8772e", 30, "Оранжевый"], ["#e53935", 1, "Красный"], ["#1e88e5", 5, "Синий"],
+                        ["#2e9d4f", 3, "Зелёный"], ["#8e24aa", 6, "Фиолетовый"], ["#f2c200", 2, "Жёлтый"],
+                        ["#111111", 7, "Чёрный"]];
+  window.ЦВЕТА_КАБЕЛЯ = ЦВЕТА_КАБЕЛЯ;
+  let последнийЦвет = ЦВЕТ_КАБЕЛЯ;
+  try { последнийЦвет = localStorage.getItem("аксис.цветКабеля") || ЦВЕТ_КАБЕЛЯ; } catch (e) {}
+  const цветКабеля = m => (m.vor && m.vor.цвет) || ЦВЕТ_КАБЕЛЯ;
+  let режим = false;
+  window.этоКабель = m => !!(m && m.type === T_DIM && m.vor && m.vor.вид === "кабель");
+
+  /* ---------- поля: длина и заметка. Готов кабель, когда есть длина */
+  const ПОЛЯ = ["Длина", "Текст"];
+  const исхПоля = поляМаркера;
+  поляМаркера = function(m){ return этоКабель(m) ? ПОЛЯ : исхПоля.apply(this, arguments); };
+  const естьДлина = зн => String((зн && зн["Длина"]) ?? "").trim() !== "";
+  const исхЗамерен = замерен;
+  замерен = function(m){ return этоКабель(m) ? естьДлина(m.attributes) : исхЗамерен.apply(this, arguments); };
+  const исхЗаполнен = заполнен;
+  заполнен = function(m){
+    if (!этоКабель(m)) return исхЗаполнен.apply(this, arguments);
+    return естьДлина((m === текущий && черновикЗначений) ? черновикЗначений : m.attributes);
+  };
+
+  /* ---------- выбор цвета в окне замера */
+  const палитра = document.createElement("div");
+  палитра.id = "цветКабеля";
+  палитра.hidden = true;
+  палитра.style.cssText = "display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0";
+  const ст = document.createElement("style");
+  ст.textContent = "#цветКабеля[hidden]{display:none!important}" +
+    "#цветКабеля button{width:34px;height:34px;min-height:34px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #9aa5b4;padding:0;cursor:pointer}" +
+    "#цветКабеля button.вкл{box-shadow:0 0 0 3px var(--акцент,#187e78)}";
+  document.head.appendChild(ст);
+  const подп = document.createElement("span");
+  подп.textContent = "Цвет кабеля"; подп.style.cssText = "font-size:13px;color:var(--приглушённый,#678);margin-right:4px";
+  палитра.append(подп);
+  for (const [цвет, , имя] of ЦВЕТА_КАБЕЛЯ) {
+    const b = document.createElement("button");
+    b.type = "button"; b.style.background = цвет; b.dataset.цвет = цвет;
+    b.title = имя; b.setAttribute("aria-label", "Цвет кабеля: " + имя);
+    b.onclick = () => {
+      const m = текущий;
+      if (!этоКабель(m) || цветКабеля(m) === цвет) return;
+      запомнить();
+      m.vor = Object.assign({}, m.vor, {цвет});
+      последнийЦвет = цвет;
+      try { localStorage.setItem("аксис.цветКабеля", цвет); } catch (e) {}
+      отметитьЦвет();
+      обновитьВсё();
+    };
+    палитра.append(b);
+  }
+  const поляУзел = document.getElementById("шторкаПоля");
+  if (поляУзел) поляУзел.after(палитра);
+  function отметитьЦвет(){
+    const m = текущий, вид = этоКабель(m);
+    палитра.hidden = !вид;
+    if (!вид) return;
+    for (const b of палитра.querySelectorAll("button"))
+      b.classList.toggle("вкл", b.dataset.цвет === цветКабеля(m));
+  }
+  const исхЗакрыть = закрытьШторку;
+  закрытьШторку = function(){ const r = исхЗакрыть.apply(this, arguments); палитра.hidden = true; return r; };
+
+  /* ---------- кнопка: после «Длина» */
+  const ряд = document.getElementById("рядМерить");
+  const кн = document.createElement("button");
+  кн.innerHTML = '<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M3 17h18" stroke-width="2.4"/><path d="M3 15V5M21 15V5M3 8h18M5 10l-3-4M23 10l-3-4"/></svg><span class="имя">Кабель</span>';
+  кн.dataset.код = КОД;
+  кн.title = "Кабель с размером"; кн.setAttribute("aria-label", кн.title); кн.setAttribute("aria-pressed", "false");
+  кн.onclick = () => выбратьИнструмент(КОД);
+  if (ряд) {
+    const длина = ряд.querySelector('[data-код="' + T_DIM + '"]');
+    if (длина) длина.after(кн); else ряд.appendChild(кн);
+  }
+
+  // внутри — инструмент «Длина» (два касания), только с отметкой
+  const исхВыбрать = выбратьИнструмент;
+  выбратьИнструмент = function(код){
+    режим = код === КОД;
+    исхВыбрать.call(this, режим ? T_DIM : код);
+    if (!режим) return;
+    for (const b of document.querySelectorAll(".полоса button[data-код]")) {
+      const мой = b.dataset.код === КОД;
+      b.classList.toggle("вкл", мой); b.setAttribute("aria-pressed", String(мой));
+    }
+    $("намёк").textContent = "Укажите начало и конец кабеля";
+  };
+  // ставится ДО того, как шторка нового размера откроется (см. порядок блоков)
+  const исхРазмер = поставитьРазмер;
+  поставитьРазмер = function(a, b){
+    const r = исхРазмер.apply(this, arguments);
+    const m = П.маркеры[П.маркеры.length - 1];
+    if (режим && m && m.type === T_DIM) {
+      // новый кабель — того же цвета, что и прошлый
+      m.vor = Object.assign({link: {}}, m.vor || {}, {вид: "кабель", цвет: последнийЦвет});
+      if (!("Текст" in m.attributes)) m.attributes["Текст"] = null;
+      сказать("Кабель добавлен");
+    }
+    return r;
+  };
+  // заголовок шторки
+  const исхОткрыть = открытьШторку;
+  открытьШторку = function(m){
+    const r = исхОткрыть.apply(this, arguments);
+    if (этоКабель(m)) $("шторкаЗаголовок").textContent = "Кабель";
+    отметитьЦвет();
+    return r;
+  };
+
+  /* ---------- геометрия: сторона размера — вверх, у вертикального — влево */
+  function раскладка(m){
+    const dx = m.x2 - m.x1, dy = m.y2 - m.y1, L = Math.hypot(dx, dy) || 1;
+    const ux = dx / L, uy = dy / L;
+    let nx = uy, ny = -ux;
+    if (ny > 0.01 || (Math.abs(ny) <= 0.01 && nx > 0)) { nx = -nx; ny = -ny; }
+    const отступ = 26 * КРУПНЕЕ / вид.s;      // точки экрана — при любом приближении
+    return {ux, uy, nx, ny, L, отступ,
+            A: [m.x1 + nx * отступ, m.y1 + ny * отступ], B: [m.x2 + nx * отступ, m.y2 + ny * отступ]};
+  }
+  function кегль(){ return 16 * КРУПНЕЕ; }
+  function подпись(m){ return String(m.attributes["Длина"] || "?"); }
+  // где стоит число: середина размерной линии, ещё чуть наружу
+  function местоЧисла(m, р){
+    const k = (кегль() * 0.85) / вид.s;
+    return [(р.A[0] + р.B[0]) / 2 + р.nx * k, (р.A[1] + р.B[1]) / 2 + р.ny * k];
+  }
+
+  /* ---------- рисование */
+  const исхРисовать = рисоватьРазмер;
+  рисоватьРазмер = function(m){
+    if (!этоКабель(m)) return исхРисовать.apply(this, arguments);
+    const р = раскладка(m), выбран = текущий === m, готов = замерен(m);
+    // как у обычного размера: красный — не измерено, зелёный — измерено
+    const цветРазмера = выбран ? "#087f82" : (готов ? ГОТОВО : МЕРИТЬ);
+    const цветЧисла = цветРазмера;
+    ctx.save();
+    ctx.setLineDash([]); ctx.lineCap = "round";
+    // кабель
+    ctx.strokeStyle = цветКабеля(m);
+    ctx.lineWidth = (выбран ? 3.6 : 2.6) / вид.s;
+    ctx.beginPath(); ctx.moveTo(m.x1, m.y1); ctx.lineTo(m.x2, m.y2); ctx.stroke();
+    // выносные: от кабеля с небольшим просветом и чуть за размерную линию
+    ctx.strokeStyle = цветРазмера; ctx.lineWidth = (выбран ? 2.2 : 1.5) / вид.s; ctx.lineCap = "butt";
+    const просвет = 3 / вид.s, за = 6 / вид.s;
+    ctx.beginPath();
+    for (const [x, y] of [[m.x1, m.y1], [m.x2, m.y2]]) {
+      ctx.moveTo(x + р.nx * просвет, y + р.ny * просвет);
+      ctx.lineTo(x + р.nx * (р.отступ + за), y + р.ny * (р.отступ + за));
+    }
+    // размерная линия
+    ctx.moveTo(р.A[0], р.A[1]); ctx.lineTo(р.B[0], р.B[1]);
+    ctx.stroke();
+    // засечки под 45°
+    const t = Math.max(засечкаПикселей(П.стильРазмера.tick_mm) || 0, 5 / вид.s);
+    ctx.lineWidth = (выбран ? 2.6 : 2) / вид.s;
+    ctx.beginPath();
+    for (const q of [р.A, р.B]) {
+      ctx.moveTo(q[0] - (р.ux + р.uy) * t, q[1] - (р.uy - р.ux) * t);
+      ctx.lineTo(q[0] + (р.ux + р.uy) * t, q[1] + (р.uy - р.ux) * t);
+    }
+    ctx.stroke();
+    ctx.restore();
+    // число — в точках экрана, вдоль линии, читаемое
+    const [cx, cy] = местоЧисла(m, р), [x, y] = вЭкран(cx, cy), k = плотность();
+    ctx.save();
+    ctx.setTransform(k, 0, 0, k, 0, 0); ctx.translate(x, y); ctx.rotate(вдольЛинии(m.x2 - m.x1, m.y2 - m.y1));
+    ctx.font = "700 " + кегль() + "px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.lineWidth = 3.5; ctx.strokeStyle = "#ffffffe0"; ctx.lineJoin = "round";
+    const т = подпись(m);
+    ctx.strokeText(т, 0, 0);
+    ctx.fillStyle = цветЧисла; ctx.fillText(т, 0, 0);
+    ctx.restore();
+    // заметка — с другой стороны кабеля, цветом кабеля
+    const заметка = String(m.attributes["Текст"] || "").trim();
+    if (заметка) {
+      const кз = кегль() * 0.8, сдв = (кз * 0.9) / вид.s;
+      const [zx, zy] = вЭкран((m.x1 + m.x2) / 2 - р.nx * сдв, (m.y1 + m.y2) / 2 - р.ny * сдв);
+      ctx.save();
+      ctx.setTransform(k, 0, 0, k, 0, 0); ctx.translate(zx, zy); ctx.rotate(вдольЛинии(m.x2 - m.x1, m.y2 - m.y1));
+      ctx.font = "600 " + кз + "px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      const макс = Math.max(60, р.L * вид.s * 1.2);
+      ctx.lineWidth = 3; ctx.strokeStyle = "#ffffffe0"; ctx.lineJoin = "round";
+      ctx.strokeText(заметка, 0, 0, макс);
+      ctx.fillStyle = цветКабеля(m); ctx.fillText(заметка, 0, 0, макс);
+      ctx.restore();
+    }
+  };
+
+  // попадание пальцем по числу — там, где оно нарисовано
+  const исхКоробка = axisDimScreenBox;
+  axisDimScreenBox = function(m){
+    if (!этоКабель(m)) return исхКоробка.apply(this, arguments);
+    const q = axisDimMetrics(m), р = раскладка(m), [cx, cy] = местоЧисла(m, р), [x, y] = вЭкран(cx, cy);
+    const w = Math.max(44, подпись(m).length * кегль() * 0.62 + 12), h = кегль() * 1.6;
+    return {...q, w, h, x, y, angle: вдольЛинии(m.x2 - m.x1, m.y2 - m.y1), side: false};
+  };
+  // у кабеля число видно всегда — пальцем по нему и открывают
+  const исхВидно = полеРазмераВидно;
+  полеРазмераВидно = function(m){ return этоКабель(m) ? true : исхВидно.apply(this, arguments); };
 })();
 </script>
 <script id="sum2">
