@@ -9133,6 +9133,17 @@ axisInit();
           const Lк = Math.hypot(b[0]-a[0], b[1]-a[1]) || 1;
           let px = -(b[1]-a[1]) / Lк, py = (b[0]-a[0]) / Lк;
           if (py < -0.01 || (Math.abs(py) <= 0.01 && px > 0)) { px = -px; py = -py; }
+          // привязка к стене: перпендикуляр от точки стены до линии кабеля и размер «От стены»
+          if (Array.isArray(m.vor.стена)) {
+            const W = m.vor.стена, ddx = m.x2 - m.x1, ddy = m.y2 - m.y1, L2 = ddx*ddx + ddy*ddy || 1;
+            const tt = ((W[0]-m.x1)*ddx + (W[1]-m.y1)*ddy) / L2;
+            const w = т(W[0], W[1]), f = т(m.x1 + ddx*tt, m.y1 + ddy*tt);
+            d.линия("OBMER_RAZMERY", цвет, w, f);
+            const Lw = Math.hypot(f[0]-w[0], f[1]-w[1]) || 1, zx = (f[0]-w[0])/Lw*h*0.3, zy = (f[1]-w[1])/Lw*h*0.3;
+            for (const p of [w, f]) d.линия("OBMER_RAZMERY", цвет, [p[0]-zx-zy, p[1]-zy+zx], [p[0]+zx+zy, p[1]+zy-zx]);
+            const отСт = значение(m.attributes["От стены"]);
+            d.текст("OBMER_RAZMERY", цвет, [(w[0]+f[0])/2 - zy*2, (w[1]+f[1])/2 + zx*2], h*0.8, (отСт || "?"), уголТекста(w, f), true);
+          }
           const заметка = значение(m.attributes["Текст"]);
           if (заметка) d.текст("OBMER_KABEL", аци, [(a[0]+b[0])/2 - px*h*1.4, (a[1]+b[1])/2 - py*h*1.4], h*0.8, заметка, уголТекста(a, b), true);
           const сдвиг = h * 2.5, за = h * 0.6;
@@ -10238,8 +10249,8 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
   let режим = false;
   window.этоКабель = m => !!(m && m.type === T_DIM && m.vor && m.vor.вид === "кабель");
 
-  /* ---------- поля: длина и заметка. Готов кабель, когда есть длина */
-  const ПОЛЯ = ["Длина", "Текст"];
+  /* ---------- поля: длина, привязка к стене и заметка. Готов кабель, когда есть длина */
+  const ПОЛЯ = ["Длина", "От стены", "Текст"];
   const исхПоля = поляМаркера;
   поляМаркера = function(m){ return этоКабель(m) ? ПОЛЯ : исхПоля.apply(this, arguments); };
   const естьДлина = зн => String((зн && зн["Длина"]) ?? "").trim() !== "";
@@ -10282,15 +10293,70 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
   }
   const поляУзел = document.getElementById("шторкаПоля");
   if (поляУзел) поляУзел.after(палитра);
+
+  /* ---------- привязка к стене: перпендикуляр от точки на стене до кабеля
+     с размером «От стены». Так на чертеже видно, где именно идёт кабель. */
+  const рядСтены = document.createElement("div");
+  рядСтены.id = "стенаКабеля"; рядСтены.hidden = true;
+  рядСтены.style.cssText = "display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0";
+  ст.textContent += "#стенаКабеля[hidden]{display:none!important}";
+  const кСтена = document.createElement("button");
+  кСтена.type = "button"; кСтена.className = "тихая"; кСтена.style.minHeight = "40px";
+  const кСтенаУбрать = document.createElement("button");
+  кСтенаУбрать.type = "button"; кСтенаУбрать.className = "тихая"; кСтенаУбрать.style.minHeight = "40px";
+  кСтенаУбрать.textContent = "Убрать привязку";
+  рядСтены.append(кСтена, кСтенаУбрать);
+  палитра.after(рядСтены);
+  let ждёмСтену = null;                    // кабель, для которого тыкают в стену
+  кСтена.onclick = () => {
+    const m = текущий;
+    if (!этоКабель(m)) return;
+    ждёмСтену = m;
+    свернутьШторку(true);
+    исхВыбрать.call(null, ВЫБОР);          // касание по плану — точка, а не новый кабель
+    сказать("Ткните на стену, от которой меряете до кабеля");
+  };
+  кСтенаУбрать.onclick = () => {
+    const m = текущий;
+    if (!этоКабель(m) || !m.vor.стена) return;
+    запомнить();
+    const v = Object.assign({}, m.vor); delete v.стена; m.vor = v;
+    отметитьЦвет(); обновитьВсё();
+  };
+  const исхТронули = тронули;
+  тронули = function(x, y){
+    if (!ждёмСтену) return исхТронули.apply(this, arguments);
+    const m = ждёмСтену; ждёмСтену = null;
+    if (!П.маркеры.includes(m)) return;
+    // набранное в окне (длина и т.п.) сначала в кабель: окно сейчас откроется заново
+    if (текущий === m) записатьШторку(); else запомнить();
+    m.vor = Object.assign({}, m.vor, {стена: [x, y]});
+    if (!("От стены" in m.attributes)) m.attributes["От стены"] = null;
+    открытьШторку(m);
+    свернутьШторку(false);
+    активноеПоле = "От стены"; обновитьПоля();
+    обновитьВсё();
+    сказать("Привязка к стене поставлена. Щёлкните дальномером от стены до кабеля");
+  };
+  // основание перпендикуляра от точки стены на линию кабеля
+  function основание(m, W){
+    const dx = m.x2 - m.x1, dy = m.y2 - m.y1, L2 = dx * dx + dy * dy || 1;
+    const t = ((W[0] - m.x1) * dx + (W[1] - m.y1) * dy) / L2;
+    return {F: [m.x1 + dx * t, m.y1 + dy * t], t};
+  }
+  window.основаниеКабеля = основание;
+
   function отметитьЦвет(){
     const m = текущий, вид = этоКабель(m);
-    палитра.hidden = !вид;
+    палитра.hidden = !вид; рядСтены.hidden = !вид;
     if (!вид) return;
     for (const b of палитра.querySelectorAll("button"))
       b.classList.toggle("вкл", b.dataset.цвет === цветКабеля(m));
+    кСтена.textContent = m.vor.стена ? "Перепривязать к стене" : "Привязать к стене";
+    кСтенаУбрать.hidden = !m.vor.стена;
   }
   const исхЗакрыть = закрытьШторку;
-  закрытьШторку = function(){ const r = исхЗакрыть.apply(this, arguments); палитра.hidden = true; return r; };
+  закрытьШторку = function(){ const r = исхЗакрыть.apply(this, arguments); палитра.hidden = true; рядСтены.hidden = true; return r; };
 
   /* ---------- кнопка: после «Длина» */
   const ряд = document.getElementById("рядМерить");
@@ -10317,16 +10383,87 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
     }
     $("намёк").textContent = "Укажите начало и конец кабеля";
   };
+  /* ---------- привязка концов: тыкают в спешке, поэтому верим не точке
+     касания, а тому, к чему она ближе: заметке-устройству или концу
+     другого кабеля. Связь записывается (vor.от / vor.до), и сдвинутое
+     устройство тянет кабель за собой. */
+  const ДОПУСК_УГЛА = 12;                  // градусов: почти ровный — делаем ровным
+  function имяМаркера(m){
+    return String((m.attributes && (m.attributes["Текст"] || m.attributes["Замер"])) || названиеМаркераДляЭкрана(m.type) || m.type).trim();
+  }
+  function цель(т, кроме){
+    const радиус = Math.max(28 / вид.s, радиусМаркера() + 10 / вид.s);
+    let лучш = null, ближе = радиус;
+    // сначала устройства: кабель подключают к ним, а не к соседнему кабелю
+    for (const m of П.маркеры) {
+      if (m === кроме || m.type === T_DIM || m.type === T_LABEL) continue;
+      const d = Math.hypot(m.x - т[0], m.y - т[1]);
+      if (d <= ближе) { ближе = d; лучш = {точка: [m.x, m.y], связь: {id: m.id, что: "маркер", имя: имяМаркера(m)}}; }
+    }
+    if (лучш) return лучш;
+    for (const m of П.маркеры) {
+      if (m === кроме) continue;
+      if (этоКабель(m)) {
+        for (const [к, x, y] of [[1, m.x1, m.y1], [2, m.x2, m.y2]]) {
+          const d = Math.hypot(x - т[0], y - т[1]);
+          if (d <= ближе) { ближе = d; лучш = {точка: [x, y], связь: {id: m.id, что: "кабель", конец: к, имя: "конец кабеля"}}; }
+        }
+      }
+    }
+    return лучш;
+  }
+  function выровнять(от, до){
+    const dx = до[0] - от[0], dy = до[1] - от[1], L = Math.hypot(dx, dy);
+    if (L < 1e-9) return до;
+    let гр = Math.atan2(dy, dx) * 180 / Math.PI;
+    const кругл = Math.round(гр / 45) * 45;
+    if (Math.abs(гр - кругл) > ДОПУСК_УГЛА) return до;
+    гр = кругл * Math.PI / 180;
+    return [от[0] + Math.cos(гр) * L, от[1] + Math.sin(гр) * L];
+  }
+  // концы привязанного кабеля — туда, где сейчас его устройство или соседний кабель
+  function подтянуть(m){
+    if (!этоКабель(m)) return;
+    for (const [ключ, кx, кy] of [["от", "x1", "y1"], ["до", "x2", "y2"]]) {
+      const с = m.vor[ключ];
+      if (!с || !с.id) continue;
+      const цельМ = П.маркеры.find(x => x.id === с.id);
+      if (!цельМ) continue;
+      const p = с.что === "кабель" ? (с.конец === 2 ? [цельМ.x2, цельМ.y2] : [цельМ.x1, цельМ.y1]) : [цельМ.x, цельМ.y];
+      if (isFinite(p[0]) && isFinite(p[1])) { m[кx] = p[0]; m[кy] = p[1]; }
+    }
+  }
+
+  // при каждом изменении — до сохранения черновика, а не только при отрисовке
+  const исхВсё = обновитьВсё;
+  обновитьВсё = function(){
+    for (const m of П.маркеры) подтянуть(m);
+    return исхВсё.apply(this, arguments);
+  };
+
   // ставится ДО того, как шторка нового размера откроется (см. порядок блоков)
   const исхРазмер = поставитьРазмер;
   поставитьРазмер = function(a, b){
-    const r = исхРазмер.apply(this, arguments);
+    let от = null, до = null;
+    if (режим) {
+      const ца = цель(a), цб = цель(b);
+      if (ца) a = ца.точка;
+      if (цб) b = цб.точка;
+      if (ца && !цб) b = выровнять(a, b);
+      else if (!ца && цб) a = выровнять(b, a);
+      else if (!ца && !цб) b = выровнять(a, b);
+      от = ца && ца.связь; до = цб && цб.связь;
+    }
+    const r = исхРазмер.call(this, a, b);
     const m = П.маркеры[П.маркеры.length - 1];
     if (режим && m && m.type === T_DIM) {
+      if (от) m.vor = Object.assign({}, m.vor || {}, {от});
+      if (до) m.vor = Object.assign({}, m.vor || {}, {до});
       // новый кабель — того же цвета, что и прошлый
       m.vor = Object.assign({link: {}}, m.vor || {}, {вид: "кабель", цвет: последнийЦвет});
       if (!("Текст" in m.attributes)) m.attributes["Текст"] = null;
-      сказать("Кабель добавлен");
+      const к = [от && ("от «" + от.имя + "»"), до && ("до «" + до.имя + "»")].filter(Boolean);
+      сказать(к.length ? "Кабель привязан " + к.join(" ") : "Кабель добавлен. Концы не привязаны — ставьте их на заметку-устройство");
     }
     return r;
   };
@@ -10361,6 +10498,7 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
   const исхРисовать = рисоватьРазмер;
   рисоватьРазмер = function(m){
     if (!этоКабель(m)) return исхРисовать.apply(this, arguments);
+    подтянуть(m);
     const р = раскладка(m), выбран = текущий === m, готов = замерен(m);
     // как у обычного размера: красный — не измерено, зелёный — измерено
     const цветРазмера = выбран ? "#087f82" : (готов ? ГОТОВО : МЕРИТЬ);
@@ -10371,6 +10509,10 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
     ctx.strokeStyle = цветКабеля(m);
     ctx.lineWidth = (выбран ? 3.6 : 2.6) / вид.s;
     ctx.beginPath(); ctx.moveTo(m.x1, m.y1); ctx.lineTo(m.x2, m.y2); ctx.stroke();
+    // привязанный конец — сплошная точка цветом кабеля
+    ctx.fillStyle = цветКабеля(m);
+    for (const [ключ, x, y] of [["от", m.x1, m.y1], ["до", m.x2, m.y2]])
+      if (m.vor[ключ]) { ctx.beginPath(); ctx.arc(x, y, 4.5 / вид.s, 0, Math.PI * 2); ctx.fill(); }
     // выносные: от кабеля с небольшим просветом и чуть за размерную линию
     ctx.strokeStyle = цветРазмера; ctx.lineWidth = (выбран ? 2.2 : 1.5) / вид.s; ctx.lineCap = "butt";
     const просвет = 3 / вид.s, за = 6 / вид.s;
@@ -10402,6 +10544,37 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
     ctx.strokeText(т, 0, 0);
     ctx.fillStyle = цветЧисла; ctx.fillText(т, 0, 0);
     ctx.restore();
+    // привязочный размер от стены: пунктир по перпендикуляру, засечки, число
+    if (Array.isArray(m.vor.стена)) {
+      const W = m.vor.стена, {F, t: доля} = основание(m, W);
+      const ш = (выбран ? 2 : 1.4) / вид.s, зс = Math.max(5 / вид.s, t);
+      ctx.save();
+      ctx.strokeStyle = цветРазмера; ctx.lineWidth = ш; ctx.setLineDash([6 / вид.s, 4 / вид.s]);
+      ctx.beginPath(); ctx.moveTo(W[0], W[1]); ctx.lineTo(F[0], F[1]);
+      // основание вне куска кабеля — продолжаем кабель пунктиром до него
+      if (доля < 0) { ctx.moveTo(m.x1, m.y1); ctx.lineTo(F[0], F[1]); }
+      if (доля > 1) { ctx.moveTo(m.x2, m.y2); ctx.lineTo(F[0], F[1]); }
+      ctx.stroke(); ctx.setLineDash([]);
+      const Lп = Math.hypot(F[0] - W[0], F[1] - W[1]) || 1, vx = (F[0] - W[0]) / Lп, vy = (F[1] - W[1]) / Lп;
+      ctx.lineWidth = (выбран ? 2.6 : 2) / вид.s;
+      ctx.beginPath();
+      for (const q of [W, F]) {
+        ctx.moveTo(q[0] - (vx + vy) * зс, q[1] - (vy - vx) * зс);
+        ctx.lineTo(q[0] + (vx + vy) * зс, q[1] + (vy - vx) * зс);
+      }
+      // стена — короткая штриховка у точки
+      ctx.moveTo(W[0] - vy * 9 / вид.s, W[1] + vx * 9 / вид.s); ctx.lineTo(W[0] + vy * 9 / вид.s, W[1] - vx * 9 / вид.s);
+      ctx.stroke();
+      ctx.restore();
+      const от = String(m.attributes["От стены"] || "?");
+      const [px, py] = вЭкран((W[0] + F[0]) / 2, (W[1] + F[1]) / 2);
+      ctx.save();
+      ctx.setTransform(k, 0, 0, k, 0, 0); ctx.translate(px, py); ctx.rotate(вдольЛинии(F[0] - W[0], F[1] - W[1]));
+      ctx.font = "700 " + (кегль() * 0.85) + "px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "bottom";
+      ctx.lineWidth = 3.5; ctx.strokeStyle = "#ffffffe0"; ctx.lineJoin = "round";
+      ctx.strokeText(от, 0, -3); ctx.fillStyle = цветРазмера; ctx.fillText(от, 0, -3);
+      ctx.restore();
+    }
     // заметка — с другой стороны кабеля, цветом кабеля
     const заметка = String(m.attributes["Текст"] || "").trim();
     if (заметка) {
